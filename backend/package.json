@@ -6,13 +6,15 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch --env-file-if-exists=.env server.js"
+    "start": "node migrate.js && node server.js",
+    "migrate": "node --env-file-if-exists=.env migrate.js",
+    "dev": "npm run migrate && node --watch --env-file-if-exists=.env server.js"
   },
   "engines": {
     "node": "26.x"
   },
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
   }
 }

@@ -1,4 +1,5 @@
 import express from "express";
+import { pool, describeDatabase } from "./db.js";
 
 // ─── Cấu hình: đọc từ BIẾN MÔI TRƯỜNG, không viết cứng trong code ───────────
 // Trên máy bạn: lấy từ file .env (qua `npm run dev`) hoặc gõ trước lệnh: PORT=4000 npm start
@@ -20,11 +21,13 @@ app.use((req, res, next) => {
   next();
 });
 
-// ─── "Database" tạm: một mảng trong RAM ─────────────────────────────────────
-// Server tắt/khởi động lại là MẤT HẾT. Đây là chủ ý để bạn thấy vì sao cần database (giai đoạn 3).
-let notes = [];
-let nextId = 1;
+// ─── Dữ liệu giờ nằm trong PostgreSQL (giai đoạn 3) ─────────────────────────
+// Server crash/restart/deploy lại thì dữ liệu VẪN CÒN, vì nó nằm ở DB chứ không ở RAM của tiến trình.
+// Server trở thành "stateless": có thể giết và tạo lại bất cứ lúc nào.
 const startedAt = new Date();
+
+// Chuyển dòng từ DB (snake_case) sang JSON trả cho client (camelCase) — giữ API như cũ.
+const toNote = (row) => ({ id: row.id, text: row.text, createdAt: row.created_at });
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
 app.get("/", (req, res) => {
@@ -35,21 +38,30 @@ app.get("/", (req, res) => {
 });
 
 // Health check: nền tảng gọi định kỳ để biết app còn sống không
-app.get("/health", (req, res) => {
-  res.json({
-    status: "ok",
+// Giờ health check kiểm tra cả DB: app sống mà DB chết thì vẫn là "không khoẻ" (503).
+app.get("/health", async (req, res) => {
+  const base = {
     uptimeSeconds: Math.round(process.uptime()),
     startedAt: startedAt.toISOString(),
-    notesInMemory: notes.length,
     node: process.version,
-  });
+  };
+  try {
+    const { rows } = await pool.query("SELECT count(*)::int AS count FROM notes");
+    res.json({ status: "ok", database: "ok", notesInDatabase: rows[0].count, ...base });
+  } catch (err) {
+    console.error("Health check: database loi:", err.message);
+    res.status(503).json({ status: "error", database: "unreachable", ...base });
+  }
 });
 
-app.get("/api/notes", (req, res) => {
-  res.json(notes);
+app.get("/api/notes", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id, text, created_at FROM notes ORDER BY created_at DESC, id DESC LIMIT 200"
+  );
+  res.json(rows.map(toNote));
 });
 
-app.post("/api/notes", (req, res) => {
+app.post("/api/notes", async (req, res) => {
   const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
   if (!text) {
     return res.status(400).json({ error: "Thieu truong 'text'" });
@@ -57,16 +69,22 @@ app.post("/api/notes", (req, res) => {
   if (text.length > 500) {
     return res.status(400).json({ error: "Ghi chu toi da 500 ky tu" });
   }
-  const note = { id: nextId++, text, createdAt: new Date().toISOString() };
-  notes.unshift(note);
-  res.status(201).json(note);
+  // $1 = "tham số": pg tự xử lý an toàn, chống SQL injection.
+  // TUYỆT ĐỐI không ghép chuỗi kiểu `... VALUES ('${text}')`.
+  const { rows } = await pool.query(
+    "INSERT INTO notes (text) VALUES ($1) RETURNING id, text, created_at",
+    [text]
+  );
+  res.status(201).json(toNote(rows[0]));
 });
 
-app.delete("/api/notes/:id", (req, res) => {
+app.delete("/api/notes/:id", async (req, res) => {
   const id = Number(req.params.id);
-  const before = notes.length;
-  notes = notes.filter((n) => n.id !== id);
-  if (notes.length === before) {
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: "id khong hop le" });
+  }
+  const { rowCount } = await pool.query("DELETE FROM notes WHERE id = $1", [id]);
+  if (rowCount === 0) {
     return res.status(404).json({ error: "Khong tim thay ghi chu" });
   }
   res.status(204).end();
@@ -88,9 +106,17 @@ app.use((req, res) => {
   res.status(404).json({ error: `Khong co ${req.method} ${req.path}` });
 });
 
+// Lỗi không lường trước (vd: DB mất kết nối giữa chừng): ghi log chi tiết cho BẠN đọc,
+// nhưng chỉ trả thông báo chung cho client — không lộ chi tiết nội bộ ra ngoài.
+app.use((err, req, res, next) => {
+  console.error(`Loi khi xu ly ${req.method} ${req.originalUrl}:`, err);
+  res.status(500).json({ error: "Loi may chu" });
+});
+
 // ─── Khởi động server ───────────────────────────────────────────────────────
 const server = app.listen(PORT, HOST, () => {
   console.log(`Notes API dang chay tai http://${HOST}:${PORT}`);
+  console.log(`Database: ${describeDatabase()}`);
 });
 
 server.on("error", (err) => {
@@ -102,5 +128,8 @@ server.on("error", (err) => {
 // Bắt tín hiệu để đóng gọn gàng thay vì bị "giật điện".
 process.on("SIGTERM", () => {
   console.log("Nhan SIGTERM, dang tat server...");
-  server.close(() => process.exit(0));
+  server.close(async () => {
+    await pool.end(); // trả lại các kết nối DB trước khi thoát
+    process.exit(0);
+  });
 });
