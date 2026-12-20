@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Notes App</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>📝 Notes</h1>
+      <p class="subtitle">Dự án học deploy đầu tiên</p>
+    </header>
+
+    <form id="note-form">
+      <input id="note-input" type="text" placeholder="Viết ghi chú rồi nhấn Enter…" autocomplete="off" required>
+      <button type="submit">Thêm</button>
+    </form>
+
+    <ul id="note-list"></ul>
+    <p id="empty" class="empty">Chưa có ghi chú nào.</p>
+
+    <footer>
+      <span id="version">v0.1 · web tĩnh</span>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
